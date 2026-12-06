@@ -31,6 +31,7 @@ PLACES = [
     # 태안·안면도는 민물 하시는 분 요청이라 바닷가가 아닌 읍내(내륙) 쪽 격자
     ("DT_0067", "태안", 36.745, 126.298),   # 태안읍
     ("DT_0025", "안면도", 36.510, 126.352), # 안면읍
+    ("DT_0016", "여수", 34.740, 127.740),   # 여수 시내·돌산대교 쪽 바닷가
 ]
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "weather.json")
 
