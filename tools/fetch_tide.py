@@ -29,9 +29,12 @@ STATIONS = [  # (관측소 코드, 탭 이름, 실제 관측소 이름) 순서�
     ("DT_0052", "시화방조제", "인천송도"),  # 방조제 앞엔 관측소가 없어 가장 가까운 송도(약 4~5km) 기준
     ("DT_0067", "태안", "안흥"),  # 태안 관측소는 반도 북쪽 끝이라, 신진도·만리포 쪽에 가까운 안흥 기준(2026-11-18 사용자 결정)
     ("DT_0025", "안면도", "보령"),  # 안면도엔 관측소가 없어 남쪽 끝 건너편 보령 기준
+    ("DT_0016", "여수", "여수"),  # 남해. 사용자 사촌이 여수에 살아서 추가(2026-12-06). 돌산도·시내 쪽 기준
 ]
 DAYS = 10
 SUN_AT = (37.70, 126.45)  # 일출·일몰 계산 위치(강화도 가운데쯤)
+# 남해 관측소: 물때를 남해식(8물때)으로 부르고, 일출·일몰도 그 자리 기준으로 따로 계산한다
+SOUTH = {"DT_0016": (34.74, 127.74)}  # 여수
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "tide.json")
 
 
@@ -66,10 +69,15 @@ def lunar_day(d):
 
 
 # 서해 7물때식: 음력 1·16일 = 7물(사리 무렵), 8·23일 = 조금, 9·24일 = 무시
-def mulddae(lday):
-    n = (lday - 1) % 15  # 0 → 7물
-    names = ["7물", "8물", "9물", "10물", "11물", "12물", "13물", "조금", "무시",
-             "1물", "2물", "3물", "4물", "5물", "6물"]
+# 남해 8물때식: 음력 1·16일 = 8물, 8·23일 = 조금, 9·24일 = 1물(무시 없음), 15·30일 = 7물
+def mulddae(lday, south=False):
+    n = (lday - 1) % 15  # 0 → 서해 7물 / 남해 8물
+    if south:
+        names = ["8물", "9물", "10물", "11물", "12물", "13물", "14물", "조금",
+                 "1물", "2물", "3물", "4물", "5물", "6물", "7물"]
+    else:
+        names = ["7물", "8물", "9물", "10물", "11물", "12물", "13물", "조금", "무시",
+                 "1물", "2물", "3물", "4물", "5물", "6물"]
     return names[n]
 
 
@@ -127,7 +135,7 @@ def fetch_day(key, code, d):
 
 # ── 키 없이 화면 확인용 예시(진짜 물때 아님) ────────────────────
 def sample_day(code, d):
-    shift = {"DT_0032": 70, "DT_0064": 40, "DT_0044": 10, "DT_0052": 15, "DT_0067": -60, "DT_0025": -50}.get(code, 0)
+    shift = {"DT_0032": 70, "DT_0064": 40, "DT_0044": 10, "DT_0052": 15, "DT_0067": -60, "DT_0025": -50, "DT_0016": -150}.get(code, 0)
     lday = lunar_day(d)
     amp = 0.6 + 0.4 * math.cos(2 * math.pi * (lday - 2) / 14.77)  # 사리에 크고 조금에 작게
     first = (lday * 50 + 180 + shift) % 745
@@ -157,6 +165,12 @@ def main():
     failed = 0
     for code, name, obs in STATIONS:
         st = {"code": code, "name": name, "obs": obs, "ext": {}}
+        if code in SOUTH:  # 남해: 그날 물때 이름·일출·일몰을 관측소에 따로 둔다(화면은 이 값을 먼저 쓴다)
+            st["sea"] = "south"
+            st["days"] = {}
+            for d in dates:
+                rise, set_ = sun_times(d, *SOUTH[code])
+                st["days"][d.strftime("%Y%m%d")] = {"mul": mulddae(lunar_day(d), True), "sunrise": rise, "sunset": set_}
         for d in dates:
             try:
                 st["ext"][d.strftime("%Y%m%d")] = sample_day(code, d) if sample else fetch_day(key, code, d)

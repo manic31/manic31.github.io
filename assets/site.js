@@ -193,6 +193,10 @@ window.drawTide = async function () {
   const addDay = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
   const today = key(kst);
   const WD = '일월화수목금토';
+  // 남해 관측소(여수)는 물때 이름(8물때식)·일출·일몰을 관측소 자료에 따로 갖고 있어 그 값을 먼저 쓴다
+  const dayOf = (st, k) => data.days[k] && { ...data.days[k], ...((st.days && st.days[k]) || {}) };
+  // 사리·조금 표시는 서해·남해 공통으로 음력 날짜로 정한다(서해 6~8물 = 남해 7~9물, 서해 조금·무시 = 남해 조금·1물)
+  const tide = day => { const n = (day.lunar - 1) % 15; return { big: [14, 0, 1].includes(n), small: [7, 8].includes(n) }; };
 
   let code = data.stations[0].code;
   try { const s = localStorage.getItem('tideStation'); if (data.stations.some(x => x.code === s)) code = s; } catch (e) {}
@@ -206,14 +210,15 @@ window.drawTide = async function () {
     // 탭 이름과 실제 관측소가 다르면(시화방조제 → 인천송도) 둘 다 보여 준다
     const obs = st.obs && st.obs !== st.name ? `${st.name} · ${st.obs} 관측소 기준` : `${st.name} 관측소 기준`;
     set('tideSrc', `${obs} · ${updated}`);
-    const day = data.days[today];
+    const day = dayOf(st, today);
     const todayExt = st.ext[today];
     if (!day || !todayExt) { set('tideDate', '오늘 물때 자료가 아직 없어요.'); return; }
     set('mul', day.mul);
     set('tideDate', `${kst.getMonth() + 1}월 ${kst.getDate()}일 (${WD[kst.getDay()]}) · 음력 ${day.lunar}일`);
     set('sunrise', day.sunrise); set('sunset', day.sunset);
+    set('mulKind', st.sea === 'south' ? '남해 8물때식' : '서해 7물때식');
     const tag = $('tideTag');
-    const big = ['6물', '7물', '8물'].includes(day.mul), small = ['조금', '무시'].includes(day.mul);
+    const { big, small } = tide(day);
     if (tag) { tag.hidden = !(big || small); tag.dataset.kind = big ? 'big' : 'small'; }
 
     // 어제 마지막 ~ 내일 처음까지 이어 붙여 0~24시 곡선을 그린다
@@ -274,10 +279,10 @@ window.drawTide = async function () {
     const st = data.stations.find(x => x.code === code);
     let html = '';
     for (let i = 0; i < 7; i++) {
-      const d = addDay(kst, i), k = key(d), day = data.days[k], ex = st.ext[k];
+      const d = addDay(kst, i), k = key(d), day = dayOf(st, k), ex = st.ext[k];
       if (!day || !ex) continue;
       const hi = ex.find(e => e.t === 'H'), lo = ex.find(e => e.t === 'L');
-      const big = ['6물', '7물', '8물'].includes(day.mul), small = ['조금', '무시'].includes(day.mul);
+      const { big, small } = tide(day);
       html += `<div class="day${i === 0 ? ' on' : ''}"><div class="d">${d.getMonth() + 1}/${d.getDate()} ${WD[d.getDay()]}</div><div class="m">${day.mul}</div>
         <div class="hi">만조 ${hi ? hi.time : '–'}</div><div class="lo">간조 ${lo ? lo.time : '–'}</div>${big ? '<div class="tg big">사리</div>' : small ? '<div class="tg">조금</div>' : ''}</div>`;
     }
