@@ -1,0 +1,70 @@
+# 물때·날씨 갱신이 같이 쓰는 한 번의 시도. tide.yml·weather.yml이 불러 쓴다(혼자서는 돌지 않는다).
+# 포털에 연결이 안 되는 컴퓨터가 걸리면 ok=false로 끝내고, 부른 쪽이 새 컴퓨터에서 다음 시도를 시작한다.
+name: 자료 받기(공통)
+
+on:
+  workflow_call:
+    inputs:
+      kind:            # tide 또는 weather
+        type: string
+        required: true
+      last:            # 마지막 시도면 연결 실패를 진짜 실패로 친다(메일이 온다)
+        type: boolean
+        default: false
+    secrets:
+      KHOA_SERVICE_KEY:
+        required: true
+    outputs:
+      ok:
+        value: ${{ jobs.update.outputs.ok }}
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      ok: ${{ steps.fetch.outputs.ok }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref_name }}   # 앞 시도나 다른 봇이 올린 것까지 받은 최신 상태
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: 자료 받기
+        id: fetch
+        env:
+          KHOA_SERVICE_KEY: ${{ secrets.KHOA_SERVICE_KEY }}
+          KIND: ${{ inputs.kind }}
+          LAST: ${{ inputs.last }}
+        run: |
+          code=0
+          python "tools/fetch_$KIND.py" || code=$?
+          if [ "$code" = 75 ] && [ "$LAST" != true ]; then
+            echo "::warning::이 컴퓨터에서는 포털에 연결되지 않아 새 컴퓨터에서 다시 시도합니다."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$code" = 0 ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; fi
+          exit "$code"
+      - name: 블로그 최근 글·노트 목록·사이트 지도 정리
+        if: (success() || failure()) && inputs.kind == 'tide'   # 물때가 실패해도 블로그 글 정리는 한다
+        run: python tools/build.py
+      - name: 바뀐 게 있으면 저장
+        if: success() || (failure() && inputs.kind == 'tide')
+        env:
+          KIND: ${{ inputs.kind }}
+        run: |
+          git config user.name "tide-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "$KIND" = tide ]; then
+            git add data/ index.html notes.html sitemap.xml robots.txt '*.html'
+            msg="물때·블로그 글 갱신 $(TZ=Asia/Seoul date +%F)"
+          else
+            git add data/weather.json
+            msg="바람·날씨 갱신 $(TZ=Asia/Seoul date '+%F %H:%M')"
+          fi
+          git diff --cached --quiet && exit 0
+          git commit -m "$msg"
+          git pull --rebase
+          git push

@@ -17,8 +17,9 @@ import random
 import sys
 import time
 import urllib.parse
-import urllib.request
 from datetime import datetime, timedelta, timezone
+
+import portal
 
 KST = timezone(timedelta(hours=9))
 API = "https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/getVilageFcst"
@@ -69,16 +70,7 @@ def fetch(key, nx, ny, base_date, base_time):
     q = urllib.parse.urlencode({"pageNo": "1", "numOfRows": "1000", "dataType": "JSON",
                                 "base_date": base_date, "base_time": base_time, "nx": nx, "ny": ny})
     url = f"{API}?serviceKey={key if '%' in key else urllib.parse.quote(key, safe='')}&{q}"
-    for attempt in range(3):
-        try:
-            with urllib.request.urlopen(url, timeout=20) as r:
-                raw = r.read().decode("utf-8")
-            body = json.loads(raw)
-            break
-        except Exception as e:  # 일시 오류·XML 오류 응답은 두 번 더 시도
-            if attempt == 2:
-                raise RuntimeError(f"{nx},{ny}: {e}")
-            time.sleep(3)
+    body = portal.get_json(url, f"{nx},{ny}")
     res = body.get("response", {})
     head = res.get("header", {})
     if head.get("resultCode") != "00":
@@ -121,6 +113,23 @@ def sample_hours(days):
     return hours
 
 
+def load_old(now):
+    """기존 자료에서 12시간이 안 지난 곳만. 곳마다 실제로 받은 시각(from)을 같이 둔다."""
+    try:
+        with open(OUT, encoding="utf-8") as f:
+            old = json.load(f)
+        if old.get("sample"):
+            return {}
+        out = {}
+        for code, p in old["places"].items():
+            got = p.get("from", old["generated"])
+            if now - datetime.fromisoformat(got) < timedelta(hours=12):
+                out[code] = {**p, "from": got}
+        return out
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
 def main():
     sample = "--sample" in sys.argv
     key = os.environ.get("KHOA_SERVICE_KEY", "").strip()
@@ -131,7 +140,8 @@ def main():
     base_date, base_time = latest_base(now)
     data = {"generated": now.isoformat(timespec="minutes"), "sample": sample,
             "source": "기상청 단기예보", "base": f"{base_date} {base_time}", "places": {}}
-    failed = 0
+    old = {} if sample else load_old(now)
+    failed = kept = unreachable = 0
     for code, name, lat, lon in PLACES:
         nx, ny = to_grid(lat, lon)
         try:
@@ -140,14 +150,22 @@ def main():
         except RuntimeError as e:
             failed += 1
             print("실패:", name, e, file=sys.stderr)
+            unreachable += isinstance(e, portal.Unreachable)
+            if unreachable == failed == portal.GIVE_UP_AFTER and not data["places"]:
+                print("포털에 연결되지 않아 멈춥니다. 기존 파일은 그대로 둡니다.", file=sys.stderr)
+                sys.exit(portal.EXIT_UNREACHABLE)
         if not sample:
             time.sleep(0.3)
     if failed == len(PLACES):
         sys.exit("모두 실패해서 기존 파일을 그대로 둡니다.")
+    for code, *_ in PLACES:   # 이번에 못 받은 곳은 전에 받아 둔 예보로 채운다
+        if code not in data["places"] and code in old:
+            data["places"][code] = old[code]
+            kept += 1
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"저장: {OUT} ({'예시' if sample else '실제'}, 발표 {base_date} {base_time}, 실패 {failed}곳)")
+    print(f"저장: {OUT} ({'예시' if sample else '실제'}, 발표 {base_date} {base_time}, 실패 {failed}곳, 그중 기존 자료로 채움 {kept}곳)")
 
 
 if __name__ == "__main__":

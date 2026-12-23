@@ -17,8 +17,9 @@ import os
 import sys
 import time
 import urllib.parse
-import urllib.request
 from datetime import date, datetime, timedelta, timezone
+
+import portal
 
 KST = timezone(timedelta(hours=9))
 API = "https://apis.data.go.kr/1192136/tideFcstHghLw/GetTideFcstHghLwApiService"
@@ -104,15 +105,7 @@ def fetch_day(key, code, d):
                                 "type": "json", "numOfRows": "20", "pageNo": "1"})
     # 공공데이터포털 키는 이미 인코딩된 형태로 받는 경우가 많아 그대로 붙인다
     url = f"{API}?serviceKey={key if '%' in key else urllib.parse.quote(key, safe='')}&{q}"
-    for attempt in range(3):
-        try:
-            with urllib.request.urlopen(url, timeout=20) as r:
-                body = json.loads(r.read().decode("utf-8"))
-            break
-        except Exception as e:  # 일시 오류는 두 번 더 시도
-            if attempt == 2:
-                raise RuntimeError(f"{code} {d}: {e}")
-            time.sleep(2)
+    body = portal.get_json(url, f"{code} {d}")
     head = body.get("header") or body.get("response", {}).get("header") or {}
     if head.get("resultCode") not in (None, "00"):
         raise RuntimeError(f"{code} {d}: {head.get('resultCode')} {head.get('resultMsg')}")
@@ -131,6 +124,48 @@ def fetch_day(key, code, d):
             level = None
         out.append({"t": "H" if str(it.get("extrSe")) in ("1", "3") else "L", "time": dt[11:16], "level": level})
     return sorted(out, key=lambda x: x["time"])
+
+
+# ── 여러 날 받기 ──────────────────────────────────────────────
+def load_old():
+    """기존 자료의 관측소별 {날짜: 만조·간조}. 없거나 예시 자료면 빈 것."""
+    try:
+        with open(OUT, encoding="utf-8") as f:
+            old = json.load(f)
+        return {} if old.get("sample") else {s["code"]: s["ext"] for s in old["stations"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def fetch_all(key, dates):
+    """{(관측소, 날짜): 만조·간조}. 못 받은 것은 한 바퀴 더 시도하고, 그래도 안 되면 빠진 채로 돌려준다."""
+    got, streak = {}, 0
+    todo = [(code, d) for code, _, _ in STATIONS for d in dates]
+    for _ in range(2):
+        left = []
+        for code, d in todo:
+            try:
+                ext = fetch_day(key, code, d)
+                streak = 0
+                if not ext:
+                    raise RuntimeError(f"{code} {d}: 빈 자료")
+                got[code, d] = ext
+            except RuntimeError as e:
+                print("실패:", e, file=sys.stderr)
+                left.append((code, d))
+                if isinstance(e, portal.Unreachable):
+                    streak += 1
+                    if not got and streak >= portal.GIVE_UP_AFTER:
+                        print("포털에 연결되지 않아 멈춥니다. 기존 파일은 그대로 둡니다.", file=sys.stderr)
+                        sys.exit(portal.EXIT_UNREACHABLE)
+                    if streak >= portal.STOP_AFTER:
+                        print("연결이 끊겨 나머지는 기존 자료로 채웁니다.", file=sys.stderr)
+                        return got
+            time.sleep(0.2)
+        todo = left
+        if not todo or not got:
+            break
+    return got
 
 
 # ── 키 없이 화면 확인용 예시(진짜 물때 아님) ────────────────────
@@ -162,7 +197,13 @@ def main():
         ld = lunar_day(d)
         rise, set_ = sun_times(d, *SUN_AT)
         data["days"][d.strftime("%Y%m%d")] = {"lunar": ld, "mul": mulddae(ld), "sunrise": rise, "sunset": set_}
-    failed = 0
+    old, got = {}, {}
+    if not sample:
+        got = fetch_all(key, dates)
+        if not got:
+            sys.exit("모두 실패해서 기존 파일을 그대로 둡니다.")
+        old = load_old()
+    kept = empty = 0
     for code, name, obs in STATIONS:
         st = {"code": code, "name": name, "obs": obs, "ext": {}}
         if code in SOUTH:  # 남해: 그날 물때 이름·일출·일몰을 관측소에 따로 둔다(화면은 이 값을 먼저 쓴다)
@@ -172,20 +213,21 @@ def main():
                 rise, set_ = sun_times(d, *SOUTH[code])
                 st["days"][d.strftime("%Y%m%d")] = {"mul": mulddae(lunar_day(d), True), "sunrise": rise, "sunset": set_}
         for d in dates:
-            try:
-                st["ext"][d.strftime("%Y%m%d")] = sample_day(code, d) if sample else fetch_day(key, code, d)
-            except RuntimeError as e:
-                failed += 1
-                print("실패:", e, file=sys.stderr)
-            if not sample:
-                time.sleep(0.2)
+            k = d.strftime("%Y%m%d")
+            if sample:
+                st["ext"][k] = sample_day(code, d)
+            elif (code, d) in got:
+                st["ext"][k] = got[code, d]
+            elif old.get(code, {}).get(k):   # 이번에 못 받은 날은 전에 받아 둔 예보를 그대로 쓴다
+                st["ext"][k] = old[code][k]
+                kept += 1
+            else:
+                empty += 1
         data["stations"].append(st)
-    if not sample and failed == len(STATIONS) * len(dates):
-        sys.exit("모두 실패해서 기존 파일을 그대로 둡니다.")
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"저장: {OUT} ({'예시' if sample else '실제'}, 실패 {failed}건)")
+    print(f"저장: {OUT} ({'예시' if sample else '실제'}, 기존 자료로 채움 {kept}건, 빈 날 {empty}건)")
 
 
 if __name__ == "__main__":
